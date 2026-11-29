@@ -124,3 +124,109 @@ export function runReplay(rows, config) {
   });
   return {trades,issues,equity,net:sum,wins,losses,winRate:trades.length?wins/trades.length:null,drawdown,profitFactor:loss?profit/loss:null,average:trades.length?sum/trades.length:null,avgWin:wins?profit/wins:null,avgLoss:losses?-loss/losses:null};
 }
+
+const strategyLabels = { call: 'Long call', put: 'Long put', bull: 'Bull call spread', bear: 'Bear put spread', straddle: 'Long straddle' };
+
+function downloadCsv(name, text) {
+  const url = URL.createObjectURL(new Blob([text], {type: 'text/csv;charset=utf-8'}));
+  const link = Object.assign(document.createElement('a'), {href: url, download: name});
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function mountResearch(container, initial = {}) {
+  let quotes;
+  let result;
+  let saved;
+  container.innerHTML = `<section class="acct"><form class="acc-form acc-grid">
+    <label>Historical options quotes (CSV)<input name="quotes" type="file" accept=".csv,text/csv" required></label>
+    <label>Data source<input name="source" required maxlength="180" placeholder="Exchange or licensed data provider"></label>
+    <label>Underlying symbol<input name="symbol" required maxlength="32" value="NIFTY"></label>
+    <label>Strategy<select name="strategy">${Object.entries(strategyLabels).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select></label>
+    <label>From<input name="from" type="date" required></label><label>To<input name="to" type="date" required></label>
+    <label>Entry window (days to expiry)<input name="entryDays" type="number" value="30" min="1" required></label>
+    <label>Exit at days to expiry<input name="exitDays" type="number" value="1" min="0" required></label>
+    <label>Spread width (points)<input name="width" type="number" value="100" min="0" step="any" required></label>
+    <label>Fees per leg and side (₹)<input name="fees" type="number" value="0" min="0" step="any" required></label>
+    <label>Slippage per leg and side (points)<input name="slippage" type="number" value="0" min="0" step="any" required></label>
+    <label>Stop loss (₹, zero disables)<input name="stop" type="number" value="0" min="0" step="any" required></label>
+    <label>Profit target (₹, zero disables)<input name="target" type="number" value="0" min="0" step="any" required></label>
+    <button type="submit">Run historical backtest</button>
+  </form><p>Choose the entry and exit windows for a weekly, monthly or yearly strategy. Each trade uses one historical lot per leg. The engine buys at the ask, sells at the bid and skips incomplete observations. Upload actual quotes with dates and expiry in YYYY-MM-DD format.</p>
+  <div class="acc-links"><button data-template>Download CSV template</button></div>
+  <p role="status"></p><div data-results></div></section>`;
+  const form = container.querySelector('form');
+  for (const [key, value] of Object.entries(initial)) {
+    if (key !== 'quotes' && form.elements.namedItem(key)) form.elements.namedItem(key).value = value;
+  }
+  const status = container.querySelector('[role=status]');
+  const results = container.querySelector('[data-results]');
+  container.querySelector('[data-template]').onclick = () => downloadCsv('option-quotes-template.csv', columns.join(',') + '\n');
+  form.elements.quotes.onchange = async () => {
+    const file = form.elements.quotes.files[0];
+    quotes = undefined;
+    form.elements.quotes.setCustomValidity('');
+    if (!file) return;
+    try {
+      if (file.size > 30_000_000) throw Error('Use a CSV file under 30 MB.');
+      const parsed = parseQuotes(await file.text());
+      if (form.elements.quotes.files[0] !== file) return;
+      quotes = parsed;
+      const dates = quotes.map(row => row.date).sort();
+      if (!form.elements.from.value) form.elements.from.value = dates[0];
+      if (!form.elements.to.value) form.elements.to.value = dates.at(-1);
+      status.textContent = number(quotes.length) + ' quote observations loaded.';
+    } catch (error) {
+      if (form.elements.quotes.files[0] !== file) return;
+      form.elements.quotes.setCustomValidity(error.message);
+      status.textContent = error.message;
+    }
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    results.replaceChildren();
+    try {
+      if (!quotes) throw Error('Load a historical quotes CSV first.');
+      const input = Object.fromEntries(new FormData(form));
+      const {symbol, strategy, source, from, to} = input;
+      const config = {symbol: symbol.trim().toUpperCase(), strategy, from, to};
+      if (!source.trim()) throw Error('Enter a data source.');
+      for (const key of ['entryDays', 'exitDays', 'width', 'fees', 'slippage', 'stop', 'target']) config[key] = Number(input[key]);
+      result = runReplay(quotes, config);
+      saved = {title: config.symbol + ' · ' + strategyLabels[strategy], config, source: source.trim(), executedAt: new Date().toISOString(),
+        summary: {trades: result.trades.length, wins: result.wins, losses: result.losses, winRate: result.winRate, net: result.net, drawdown: result.drawdown, profitFactor: result.profitFactor}};
+      status.textContent = '';
+      renderResults(result, saved);
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+
+  function renderResults(data, record) {
+    const metric = value => value == null ? '—' : number(value);
+    const net = value => value == null ? '—' : money(value);
+    const stats = [['Trades', data.trades.length], ['Wins / losses', data.wins + ' / ' + data.losses],
+      ['Historical win rate', data.winRate == null ? '—' : number(data.winRate * 100) + '%'], ['Net P&L', net(data.net)],
+      ['Average trade', net(data.average)], ['Maximum drawdown', net(data.drawdown)], ['Profit factor', metric(data.profitFactor)],
+      ['Avg. win / loss', net(data.avgWin) + ' / ' + net(data.avgLoss)]];
+    const min = Math.min(...data.equity);
+    const max = Math.max(...data.equity);
+    const path = data.equity.map((value, index) => (index ? 'L' : 'M') + (12 + 696 * index / Math.max(1, data.equity.length - 1)).toFixed(2) + ' ' + (140 - 124 * (value - min) / (max - min || 1)).toFixed(2)).join(' ');
+    results.innerHTML = `<h2>${escapeText(record.title)}</h2><p>Source: ${escapeText(record.source)} · ${record.config.from} to ${record.config.to}</p>
+      <div class="acc-stats">${stats.map(([name, value]) => `<div><strong>${value}</strong><span>${name}</span></div>`).join('')}</div>
+      <h3>Equity curve</h3>${data.trades.length ? `<svg viewBox="0 0 720 156" class="equity-chart" role="img" aria-label="Cumulative realised backtest profit or loss per closed trade"><path d="${path}" fill="none" stroke="#059669" stroke-width="3"/></svg>` : '<p>No trades met the entry and exit rules with the supplied quotes.</p>'}
+      <div class="acc-links"><button data-save>Save backtest summary</button><button data-csv>Export all trades</button></div>
+      <h3>Trade history</h3><div class="data-scroll"><table><thead><tr><th>Entry</th><th>Exit</th><th>Expiry</th><th>Contracts</th><th>Net P&amp;L</th><th>Exit rule</th></tr></thead><tbody>${data.trades.slice(0, 250).map(t => `<tr><td>${t.entry}</td><td>${t.exit}</td><td>${t.expiry}</td><td>${escapeText(t.contract)}</td><td>${money(t.pnl)}</td><td>${t.reason}</td></tr>`).join('')}</tbody></table></div>
+      ${data.trades.length > 250 ? '<p>Showing the first 250 trades. The CSV contains every trade.</p>' : ''}
+      ${data.issues.length ? `<details><summary>Skipped observations (${data.issues.length})</summary><ul>${data.issues.slice(0, 100).map(issue => '<li>' + escapeText(issue) + '</li>').join('')}</ul></details>` : ''}`;
+    results.querySelector('[data-save]').onclick = async () => {
+      const save = window.saveRecord;
+      if (!save) { status.textContent = 'Your workspace is still loading. Try again in a moment.'; return; }
+      await save('backtest', record);
+    };
+    results.querySelector('[data-csv]').onclick = () => {
+      const fields = ['entry', 'exit', 'expiry', 'contract', 'pnl', 'reason'];
+      downloadCsv('tradedesign-backtest.csv', [fields.join(','), ...data.trades.map(trade => fields.map(key => trade[key]).join(','))].join('\n'));
+    };
+  }
+}

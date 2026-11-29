@@ -56,6 +56,7 @@ export function initAccounts(){
  }catch{db=null}
  })();return ready;
 }
+export function accountClient(){return db}
 async function getRecords(){
  if(demo)return demoRecords;
  const list=[];for(let i=0;;i+=250){
@@ -111,28 +112,69 @@ async function dashboard(container,page){
  container.querySelector('.acc-signout').onclick=async()=>{if(!demo){const {error}=await db.auth.signOut();if(error){notify(error.message);return}}session=null;profile=null;demo=false;demoRecords=[];pending=null;mode='signin';route('home')};
  const count=kind=>records.filter(r=>r.kind===kind).length;
  if(page==='Overview'){
- view.innerHTML='<h1>Welcome, '+safe(myName)+'</h1><p>Pick up your research or start a new session.</p><div class="acc-stats">'+[['Strategies',count('strategy')],['Backtests',count('backtest')],['Journal entries',count('journal')],['Topics completed',new Set(records.filter(r=>r.kind==='learning').map(label)).size]].map(([n,v])=>'<div><strong>'+v+'</strong><span>'+n+'</span></div>').join('')+'</div>'+links([['strategy','Design a strategy'],['backtest','Run a backtest'],['booking','Book coaching']])+'<h2>Recent activity</h2>'+(!records.length?'<p>No activity yet. Your saved work will appear here.</p>':records.slice(0,6).map(r=>'<div class="acc-row"><b>'+safe(label(r))+'</b><small>'+safe(r.kind)+' · '+safe(new Date(r.created_at).toLocaleDateString())+'</small></div>').join(''));
+ view.innerHTML='<h1>Welcome, '+safe(myName)+'</h1><p>Pick up your research or start a new session.</p><div class="acc-stats">'+[['Strategies',count('strategy')],['Backtests',count('backtest')],['Journal entries',count('journal')],['Topics completed',new Set(records.filter(r=>r.kind==='learning').map(label)).size]].map(([n,v])=>'<div><strong>'+v+'</strong><span>'+n+'</span></div>').join('')+'</div>'+links([['strategy','Design a strategy'],['backtest','Run a backtest'],['booking','Book coaching'],['journal','Add journal entry']])+'<h2>Recent activity</h2>'+(!records.length?'<p>No activity yet. Your saved work will appear here.</p>':records.slice(0,6).map(r=>'<div class="acc-row"><b>'+safe(label(r))+'</b><small>'+safe(r.kind)+' · '+safe(new Date(r.created_at).toLocaleDateString())+'</small></div>').join(''));
+ if(profile?.is_admin)view.insertAdjacentHTML('beforeend',links([['admin','Coaching administration'],['admin/content','Content management'],['admin/members','Member administration']]));
  return;
  }
  if(page==='Profile'){profileForm(view,records);return}
  if(page==='Coaching'||page==='Payments'){
  view.innerHTML=heading(page,page==='Coaching'?'Your coaching appointments.':'Your coaching payment history.');
- if(!demo){try{const mod=await import('./booking.js');if(mod.mountMyBookings){const panel=document.createElement('div');view.append(panel);await mod.mountMyBookings(panel,page);return}}catch{notify('Booking history could not load.')}}
- view.insertAdjacentHTML('beforeend',links([['booking','Open session booking']]));return;
+ if(!demo){
+ const {mountMyBookings}=await import('./booking.js');
+ const bookings=document.createElement('div');view.append(bookings);
+ await mountMyBookings(bookings,page);
+ }else view.insertAdjacentHTML('beforeend',links([['booking','Open session booking']]));
+ if(page==='Coaching')await memberUpdates(view,'note','Coach feedback');
+ return;
  }
  const kind=kinds[page],filtered=records.filter(r=>r.kind===kind);
  view.innerHTML=heading(page,{Strategies:'Saved models and strategy assumptions.',Backtests:'Historical test configurations and results.',Journal:'Record actual trades and reflect on the decisions behind them.',Psychology:'Your educational self-assessments.',Learning:'Track your progress through the core options curriculum.','Saved articles':'Articles you have bookmarked.'}[page]);
  if(kind==='learning'){for(const title of modules){
  const row=document.createElement('label');row.className='acc-check';const ch=document.createElement('input');ch.type='checkbox';const current=filtered.find(r=>label(r)===title);ch.checked=!!current;row.append(ch,document.createTextNode(title));view.append(row);
  ch.onchange=async()=>{ch.disabled=true;try{if(current)await remove(current);else await record('learning',{title});await show(page)}catch(err){notify(err.message);ch.disabled=false}};
- }return}
+ }
+ await memberUpdates(view,'assignment','Assigned learning');
+ return}
+ if(kind==='assessment'){
+ const goals=records.filter(r=>r.kind==='goal');
+ view.insertAdjacentHTML('beforeend','<h3>Improvement goals</h3><form class="acc-form">'+input('title','New goal','text','','required maxlength="120"')+'<button>Add goal</button></form><div data-goals></div>');
+ const form=view.querySelector('form');
+ form.onsubmit=async e=>{e.preventDefault();if(await record('goal',fields(form)))await show(page)};
+ const list=view.querySelector('[data-goals]');
+ for(const goal of goals){
+ const row=document.createElement('label');row.className='acc-check';
+ const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.checked=!!goal.payload.complete;
+ checkbox.onchange=async()=>{try{await updateRecord(goal,{payload:{...goal.payload,complete:checkbox.checked}})}catch(error){checkbox.checked=!checkbox.checked;notify(error.message)}};
+ row.append(checkbox,document.createTextNode(label(goal)));list.append(row);
+ }
+ }
  if(kind==='journal'){const profits=filtered.map(r=>Number(r.payload.pnl)).filter(Number.isFinite);if(profits.length)view.insertAdjacentHTML('beforeend','<p class="acc-info">Realised P&amp;L ₹'+safe(profits.reduce((a,b)=>a+b,0).toLocaleString('en-IN'))+' · Win rate '+Math.round(100*profits.filter(x=>x>0).length/profits.length)+'% · '+profits.length+' recorded trades</p>');
- const details=document.createElement('details');details.innerHTML='<summary>Add journal entry</summary><form class="acc-form acc-grid">'+input('title','Strategy','text','','required maxlength="120"')+input('date','Trade date','date',new Date().toISOString().slice(0,10),'required')+input('instrument','Instrument','text','','required maxlength="80"')+input('capital','Capital deployed (₹)','number','','min="0" step="any"')+input('pop','Estimated POP (%)','number','','min="0" max="100" step="any"')+input('pnl','Realised profit or loss (₹)','number','','required step="any"')+input('entry','Entry details')+input('exit','Exit details')+input('before','Emotion before entry')+input('after','Emotion after exit')+textarea('reason','Trade rationale')+textarea('lessons','Lessons and notes')+'<button>Save entry</button></form>';view.append(details);
+ if(profits.length){
+ const groups=new Map();
+ for(const entry of filtered){
+ const amount=Number(entry.payload.pnl);
+ if(!Number.isFinite(amount))continue;
+ const month=String(entry.payload.date??'').slice(0,7)||'Date unavailable';
+ for(const [type,labelText] of [['Strategy',label(entry)],['Month',month]]){
+ const key=JSON.stringify([type,labelText]);
+ const row=groups.get(key)||{type,labelText,total:0,count:0};
+ row.total+=amount;row.count++;groups.set(key,row);
+ }
+ }
+ const currency=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
+ view.insertAdjacentHTML('beforeend','<p>Average realised P&amp;L '+currency.format(profits.reduce((sum,pnl)=>sum+pnl,0)/profits.length)+'</p><div class="data-scroll"><table><thead><tr><th>Group</th><th>Trades</th><th>Realised P&amp;L</th></tr></thead><tbody>'+[...groups.values()].map(row=>'<tr><td>'+safe(row.type+' · '+row.labelText)+'</td><td>'+row.count+'</td><td>'+currency.format(row.total)+'</td></tr>').join('')+'</tbody></table></div>');
+ }
+ const details=document.createElement('details');details.open=location.hash==='#journal';details.innerHTML='<summary>Add journal entry</summary><form class="acc-form acc-grid">'+input('title','Strategy','text','','required maxlength="120"')+input('date','Trade date','date',new Date().toISOString().slice(0,10),'required')+input('instrument','Instrument','text','','required maxlength="80"')+input('capital','Capital deployed (₹)','number','','min="0" step="any"')+input('pop','Estimated POP (%)','number','','min="0" max="100" step="any"')+input('pnl','Realised profit or loss (₹)','number','','required step="any"')+input('entry','Entry details')+input('exit','Exit details')+input('before','Emotion before entry')+input('after','Emotion after exit')+textarea('reason','Trade rationale')+textarea('lessons','Lessons and notes')+'<button>Save entry</button></form>';view.append(details);
  details.querySelector('form').onsubmit=async e=>{e.preventDefault();if(await record('journal',fields(e.target)))show(page)};
  }else {const action={strategy:['strategy','Design a strategy'],backtest:['backtest','Run a backtest'],assessment:['psychology','Take self-assessment'],article:['blog','Browse articles']}[kind];if(action)view.insertAdjacentHTML('beforeend',links([action]))}
  if(!filtered.length)view.insertAdjacentHTML('beforeend','<p class="acc-empty">No saved '+safe(page.toLowerCase())+' yet.</p>');
  for(const r of filtered){const d=document.createElement('details');d.className='acc-entry';d.innerHTML='<summary>'+safe(label(r))+'</summary><small>'+safe(new Date(r.created_at).toLocaleString())+'</small><dl>'+Object.entries(r.payload).map(([k,v])=>'<dt>'+safe(k)+'</dt><dd>'+safe(typeof v==='object'?JSON.stringify(v):v)+'</dd>').join('')+'</dl><div class="acc-links"><button data-export>Export JSON</button>'+(kind==='strategy'?'<button data-copy>Duplicate</button><button data-name>Rename</button>':'')+((kind==='strategy'||kind==='journal')&&!demo?'<button data-share>'+(r.shared?'Revoke coach access':'Share with coach')+'</button>':'')+'<button data-delete>Delete</button></div>';view.append(d);
  d.querySelector('[data-export]').onclick=()=>exportFile(kind+'.json',r.payload);
+ if(kind==='backtest'&&r.payload.config){
+ const replay=document.createElement('button');replay.textContent='Re-run with quotes';
+ replay.onclick=()=>{window.tdOpenBacktest={...r.payload.config,source:r.payload.source};route('backtest')};
+ d.querySelector('.acc-links').prepend(replay);
+ }
  if(kind==='strategy'){
  const open=document.createElement('button');open.textContent='Open in strategy lab';
  open.onclick=()=>{window.tdOpenStrategy=structuredClone(r.payload);editingStrategy=r;route('strategy')};
@@ -142,6 +184,12 @@ async function dashboard(container,page){
  act('[data-copy]',()=>record(kind,{...r.payload,title:label(r)+' (copy)'}));act('[data-name]',async()=>{const name=prompt('Strategy name',label(r))?.trim();if(name)await updateRecord(r,{payload:{...r.payload,title:name.slice(0,120)}})});
  act('[data-share]',()=>updateRecord(r,{shared:!r.shared}));act('[data-delete]',async()=>{if(confirm('Delete this saved record?'))await remove(r)});
  }
+}
+async function memberUpdates(view,kind,title){
+ view.insertAdjacentHTML('beforeend','<h3>'+title+'</h3>');
+ const panel=document.createElement('div');view.append(panel);
+ const {mountMemberFeed}=await import('./members.js');
+ await mountMemberFeed(panel,kind);
 }
 async function remove(r){if(demo){demoRecords=demoRecords.filter(x=>x.id!==r.id);return}const {error}=await db.from('learning_records').delete().eq('id',r.id);if(error)throw error}
 function links(items){return '<div class="acc-links">'+items.map(([url,name])=>'<a href="#'+url+'">'+name+'</a>').join('')+'</div>'}
@@ -159,6 +207,7 @@ export async function mountAccount(container,requested='dashboard'){
  if(requested==='signup')mode='signup';else if(requested==='reset')mode=session?'reset':'forgot';
  if((!session&&!demo)||(requested==='login'&&mode==='reset')){loginUI(container);return}
  if(requested==='login'){goDashboard();return}
+ if(requested==='journal')tab='Journal';
  container.innerHTML='<p class="acct" role="status">Loading your workspace…</p>';
  try{await dashboard(container,requested==='profile'?'Profile':tab)}catch(err){container.innerHTML='<section class="acct"><div class="acct-login"><h2>Workspace unavailable</h2><p>'+safe(err.message)+'</p><button>Try again</button></div></section>';container.querySelector('button').onclick=()=>mountAccount(container,requested)}
 }
