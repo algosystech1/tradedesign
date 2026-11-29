@@ -1,0 +1,1 @@
+window.TD_CONFIG = Object.assign({supabaseUrl:"",supabaseAnonKey:"",quoteFeedUrl:"",contactEmail:"",whatsappNumber:"",businessHours:"",coachPhoto:""},window.TD_CONFIG || {});

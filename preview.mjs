@@ -1,0 +1,4 @@
+import http from 'node:http';import path from 'node:path';import fs from 'node:fs/promises';import {fileURLToPath} from 'node:url';
+const root=fileURLToPath(new URL('./dist/',import.meta.url));
+const types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.xml':'application/xml','.txt':'text/plain'};
+http.createServer(async(req,res)=>{try{const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);let p=path.resolve(root,'.'+pathname);if(path.relative(root,p).startsWith('..'))throw Error();if((await fs.stat(p)).isDirectory())p=path.join(p,'index.html');const data=await fs.readFile(p);res.writeHead(200,{'Content-Type':(types[path.extname(p)]||'application/octet-stream')+'; charset=utf-8','X-Content-Type-Options':'nosniff'});res.end(data)}catch{res.writeHead(404);res.end('Page unavailable')}}).listen(4173,'127.0.0.1',()=>console.log('http://127.0.0.1:4173'));

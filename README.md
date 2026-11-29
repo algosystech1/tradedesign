@@ -1,2 +1,0 @@
-# tradedesign
-trade design code
